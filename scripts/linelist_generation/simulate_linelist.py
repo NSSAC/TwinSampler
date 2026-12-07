@@ -24,14 +24,26 @@ import pandas as pd
 import os
 import sys
 import json
-from rucc_utils import load_and_pivot_rucc, bundled_rucc_path
-from testing_prob import compute_testing_probability
-from demographics_module import DemographicsLoader
-from ascertainment_module import (
-load_ascertainment_parameters,
-preprocess_for_ascertainment,
-compute_ascertainment_probability
-)
+try:
+    from .rucc_utils import load_and_pivot_rucc, bundled_rucc_path
+    from .testing_prob import compute_testing_probability
+    from .demographics_module import DemographicsLoader
+    from .ascertainment_module import (
+        load_ascertainment_parameters,
+        preprocess_for_ascertainment,
+        compute_ascertainment_probability,
+        simulate_specimen_viability,
+    )
+except ImportError:
+    from rucc_utils import load_and_pivot_rucc, bundled_rucc_path
+    from testing_prob import compute_testing_probability
+    from demographics_module import DemographicsLoader
+    from ascertainment_module import (
+        load_ascertainment_parameters,
+        preprocess_for_ascertainment,
+        compute_ascertainment_probability,
+        simulate_specimen_viability,
+    )
 #from place_resolver import resolve_place
 
 try:
@@ -382,6 +394,10 @@ def format_final_linelist(
     df['asymptomatic'] = (df['symptom_severity'] == 'asymptomatic')
     df['test_prob'] = df['ascertainment_prob']
     df['tested_positive'] = 1 # Every record in the final list was "tested positive"
+    if 'viability_prob' not in df.columns:
+        df['viability_prob'] = 1.0
+    if 'specimen_viable' not in df.columns:
+        df['specimen_viable'] = 1
 
     # --- Step 4: Rename Columns for Final Output ---
 
@@ -394,7 +410,9 @@ def format_final_linelist(
 
     # --- Step 5: Select and Reorder Final Columns ---
     # This list defines the exact schema of the final output file.
-    # It must match the prior output's columns.
+    # Preserves all 45 legacy columns in their exact indices and appends
+    # symptom_severity, viability_prob, and specimen_viable at the end so
+    # downstream samplers can separate reported caseloads from viable swabs.
     final_column_order = [
         'virus', 'region', 'country', 'division', 'divisionExposure', 'date', 'strain',
         'sim_pid', 'contact_pid','sim_tick', 'sex', 'county', 'latitude', 'longitude', 'latino',
@@ -404,7 +422,8 @@ def format_final_linelist(
         'FIPS', 'rucc_code', 'admin1', 'admin2', 'admin3', 'admin4', 'hh_size',
         'vehicles', 'hh_income', 'ses_category', 'household_language', 'family_type_and_employment_status',
         'workers_in_family', 'rlid', 'asymptomatic', 'test_prob', 'tested_positive', 'exit_state',
-        'alias_pid', 'alias_contact', 'exposure_tick', 'exposure_date'
+        'alias_pid', 'alias_contact', 'exposure_tick', 'exposure_date',
+        'symptom_severity', 'viability_prob', 'specimen_viable',
     ]
 
     # Ensure all columns from the final schema exist, adding any missing ones as empty.
@@ -861,15 +880,20 @@ def main():
         sys.exit(1)
 
     print("--- Pre-processing all potential events for simulation ---")
-    preprocessed_events_df = preprocess_for_ascertainment(events_df)
+    preprocessed_events_df = preprocess_for_ascertainment(events_df, full_params=full_params)
     preprocessed_events_df["ascertainment_prob"] = preprocessed_events_df.apply(
         lambda row: compute_ascertainment_probability(row, params), axis=1
     )
-    
+
+    base_seed = args.seed if args.seed is not None else 0
+
     if args.output_all_events:
         print("--- Processing and saving all potential events (pre-ascertainment simulation) ---")
+        allevents_with_viability = simulate_specimen_viability(
+            preprocessed_events_df, full_params=full_params, seed=base_seed
+        )
         formatted_events_df = format_final_linelist(
-            preprocessed_events_df,
+            allevents_with_viability,
             country=args.country, region=args.region,
             division=args.division, divisionAbbr=args.division_abbr,
         )
@@ -925,12 +949,14 @@ def main():
                   f"{n_out:,} infections ({n_rows / n_out:.2f} states each); "
                   f"the ascertainment model still sees all {n_rows:,}")
 
-    base_seed = args.seed if args.seed is not None else 0
     seeds = [base_seed + i for i in range(args.n_seeds)]
 
     for s in seeds:
         print(f"\n--- Running simulation for seed {s} ---")
         raw_linelist_df = simulate(preprocessed_events_df, params=params, seed=s)
+        raw_linelist_df = simulate_specimen_viability(
+            raw_linelist_df, full_params=full_params, seed=s
+        )
         final_linelist_df = format_final_linelist(
             raw_linelist_df,
             country=args.country, region=args.region,
