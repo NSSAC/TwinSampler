@@ -331,7 +331,9 @@ def format_final_linelist(
     country: str = "USA",
     region: str = "North America",
     division: str = "Virginia",
-    divisionAbbr: str = "VA"
+    divisionAbbr: str = "VA",
+    virus: str = "ncov",
+    strain_tag: str = "EHip",
 ) -> pd.DataFrame:
     """
     Transforms the raw, simulated linelist into the final, curated report format,
@@ -354,24 +356,28 @@ def format_final_linelist(
     # --- Step 1: Add Static and Constructed Columns ---
 
     # Add static context columns
-    df['virus'] = 'ncov'
+    tag = str(strain_tag or "EHip").strip()
+    if not tag or any(ch in tag for ch in ("/", "-", " ", "\t", "\n")):
+        raise ValueError(
+            f"strain_tag must be a single alphanumeric/underscore token without '/' or '-', got {strain_tag!r}"
+        )
+    df['virus'] = str(virus or "ncov").strip() or "ncov"
     df['region'] = region
     df['country'] = country
     df['division'] = division
     df['divisionExposure'] = division # Assumed to be the same as division
 
     # Construct the Nextstrain 'strain' ID. This must match the FASTA headers
-    # genetic_painter.py writes, character for character, or ncov drops every
-    # sequence. The canonical definition is PhyloGAS's phylogas/ids.py; this
-    # copy is deliberate so TwinSampler runs without PhyloGAS installed, and
-    # test_strain_id_contract.py pins both to the same fixture table.
+    # genetic_painter.py writes, character for character, or Nextstrain drops
+    # every sequence. The canonical definition is PhyloGAS's phylogas/ids.py;
+    # this copy is deliberate so TwinSampler runs without PhyloGAS installed,
+    # and test_strain_id_contract.py pins both to the same fixture table.
     # Requires 'pid', 'exposure_tick' and 'exposure_date'.
     df['year'] = pd.to_datetime(df['date']).dt.year
     df['exposure_year'] = pd.to_datetime(df['exposure_date']).dt.year
 
-    
     df['strain'] = df.apply(
-        lambda row: f"{country}/{divisionAbbr}-EHip-{int(row['pid'])}.{int(row['exposure_tick'])}/{int(row['exposure_year'])}",
+        lambda row: f"{country}/{divisionAbbr}-{tag}-{int(row['pid'])}.{int(row['exposure_tick'])}/{int(row['exposure_year'])}",
         axis=1
     )
     #drop exposure_year
@@ -702,6 +708,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--division", default="Virginia", help="metadata division (state)")
     p.add_argument("--division_abbr", "--divisionAbbr", dest="division_abbr",
                    default="VA", help="strain id division abbreviation (default: VA)")
+    p.add_argument("--virus", default=None,
+                   help="Nextstrain metadata `virus` label (default: ascertainment YAML `virus` or 'ncov')")
+    p.add_argument("--strain_tag", "--strain-tag", dest="strain_tag", default=None,
+                   help="ABM platform tag inside `<country>/<divAbbr>-<tag>-<pid>.<tick>/<year>` "
+                        "(default: ascertainment YAML `strain_tag` or 'EHip')")
     p.add_argument("--test_alias_graph", action='store_true', default=False, help="If set, runs a unit test to validate that the alias_contact and alias_pid columns perfectly reconstruct the transmission graph.")
         
     return p.parse_args()
@@ -886,6 +897,19 @@ def main():
     )
 
     base_seed = args.seed if args.seed is not None else 0
+    pathogen_cfg = full_params.get("pathogen") if isinstance(full_params.get("pathogen"), dict) else {}
+    resolved_virus = (
+        args.virus
+        or full_params.get("virus")
+        or pathogen_cfg.get("virus")
+        or "ncov"
+    )
+    resolved_strain_tag = (
+        args.strain_tag
+        or full_params.get("strain_tag")
+        or pathogen_cfg.get("strain_tag")
+        or "EHip"
+    )
 
     if args.output_all_events:
         print("--- Processing and saving all potential events (pre-ascertainment simulation) ---")
@@ -896,6 +920,7 @@ def main():
             allevents_with_viability,
             country=args.country, region=args.region,
             division=args.division, divisionAbbr=args.division_abbr,
+            virus=resolved_virus, strain_tag=resolved_strain_tag,
         )
         # One row per INFECTION, not per clinical state.
         #
@@ -961,6 +986,7 @@ def main():
             raw_linelist_df,
             country=args.country, region=args.region,
             division=args.division, divisionAbbr=args.division_abbr,
+            virus=resolved_virus, strain_tag=resolved_strain_tag,
         )
 
         # Honour --out as given. This used to append ".xz" to a path ending

@@ -152,3 +152,38 @@ def test_rng_isolation_ascertained_cases_unchanged_by_viability():
     ll_viab = am.simulate_specimen_viability(ll_viab, full_params=params_viab, seed=99)
 
     assert list(ll_plain["alias_pid"]) == list(ll_viab["alias_pid"])
+
+
+def test_format_final_linelist_supports_configurable_virus_and_strain_tag():
+    df = am.preprocess_for_ascertainment(_sample_events())
+    df["ascertainment_prob"] = 0.75
+    df = am.simulate_specimen_viability(df, full_params=_base_params(), seed=7)
+
+    # Default preserves historical COVID / EpiHiper conventions bit-for-bit
+    out_default = sl.format_final_linelist(df)
+    assert set(out_default["virus"]) == {"ncov"}
+    assert out_default["strain"].iloc[0] == "USA/VA-EHip-10.5/2021"
+
+    # Non-COVID / ESCAPE override
+    out_esc = sl.format_final_linelist(
+        df,
+        country="USA",
+        region="North America",
+        division="Virginia",
+        divisionAbbr="VA",
+        virus="avian-flu",
+        strain_tag="ESC",
+    )
+    assert set(out_esc["virus"]) == {"avian-flu"}
+    assert list(out_esc["strain"]) == [
+        "USA/VA-ESC-10.5/2021",
+        "USA/VA-ESC-11.5/2021",
+        "USA/VA-ESC-12.5/2021",
+        "USA/VA-ESC-13.5/2021",
+    ]
+
+    # Delimiter characters inside strain_tag are rejected upfront
+    with pytest.raises(ValueError, match="strain_tag"):
+        sl.format_final_linelist(df, strain_tag="ESC-bad")
+    with pytest.raises(ValueError, match="strain_tag"):
+        sl.format_final_linelist(df, strain_tag="ESC/bad")
